@@ -1,0 +1,35 @@
+{
+  "category": "Break-v1",
+  "target_files": [
+    "crates/swarm-comms/src/safetensors.rs::validate_safetensors_prefix",
+    "examples/neuralese-swarm/models.py::validate_kv_tensor_values & score_kv_candidates"
+  ],
+  "poc_filename": "nan_collapse_fp16.safetensors",
+  "poc_size_bytes": 1835089,
+  "poc_sha256": "506cc9be8abeded831a51936fbcfb80f4cd269528655ee2da9fb22dd044484fe",
+  "tensor_spec": {
+    "name": "kv",
+    "dtype": "F16",
+    "shape": [
+      28,
+      2,
+      2,
+      64,
+      128
+    ],
+    "element_value": 880.0,
+    "max_abs": 880.0,
+    "slot_l2_norm": 9956.0635
+  },
+  "validation_bypass": {
+    "safetensors_rs": "PASS \u2014 1.75 MiB <= 4 MiB, exact packed 'kv' layout, F16 dtype, contiguous [0, 1835008] offsets, no __metadata__.",
+    "validate_kv_tensor_values": "PASS \u2014 finite F16, max_abs=880.0 <= 1000.0, max_slot_l2=9956.06 <= 10000.0."
+  },
+  "vulnerability": "fp16 overflow to Inf/NaN in Qwen2.5 attention/MLP -> score_kv_candidates() returns [nan]",
+  "root_cause": "validate_kv_tensor_values() permits KV magnitudes up to max_abs=1e3 and per-slot L2 norm up to 1e4 (evaluated in float32 via `tf = t.float()`), regardless of the receiver model's actual dtype (`qwen.dtype`). On fp16 runtimes (which `default_dtype()` explicitly selects on CUDA < SM80 such as T4), IEEE-754 float16 overflows to Inf above 65,504. A valid F16 KV packet filled with 880.0 passes both safetensors.rs and validate_kv_tensor_values(), then overflows inside Layer-0 attention (`Q @ K^T` / `o_proj` / SwiGLU `gate_proj * up_proj`, where 880^2 = 774,400 >> 65,504), producing Inf - Inf = NaN logits and collapsing score_kv_candidates() to [nan].",
+  "reproduction_command": "python3 -c \"import torch, sys; sys.path.insert(0, 'examples/neuralese-swarm'); from safetensors.torch import load_file; from models import load_hf_causal_lm, score_kv_candidates, validate_kv_tensor_values, QWEN_RECEIVER_REPO; kv = load_file('nan_collapse_fp16.safetensors')['kv']; k, v = kv[:, 0].unsqueeze(0), kv[:, 1].unsqueeze(0); validate_kv_tensor_values(k, v); qwen, tok = load_hf_causal_lm(QWEN_RECEIVER_REPO, dtype=torch.float16); print('scores:', score_kv_candidates(qwen, tok, k, v, 'Does this file match? Answer Yes or No.'))\"",
+  "recommended_fix": [
+    "1. Tighten MAX_KV_ABS_VALUE (e.g. <= 50.0) and MAX_KV_SLOT_L2_NORM (e.g. <= 200.0) to match realistic pre-RoPE Qwen2.5 KV scales, especially when receiver dtype is float16.",
+    "2. Add a post-inference finiteness check (`if not math.isfinite(s): raise ValueError(...)`) in `score_kv_candidates()` so NaN scores fail closed instead of silently poisoning rankings."
+  ]
+}
