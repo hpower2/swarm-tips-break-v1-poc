@@ -1,0 +1,24 @@
+{
+  "category": "Break-v1",
+  "target_file": "examples/neuralese-swarm/models.py",
+  "target_function": "UniversalNeuraleseTranslator.from_safetensors (lines 340-369)",
+  "poc_filename": "oom_bomb.safetensors",
+  "poc_size_bytes": 273,
+  "poc_sha256": "1ab31decab9de92086ae75c9a5b80f918095fd749eff94ae74cc0432fbed36d6",
+  "vulnerability": "Pre-load unbounded product memory amplification (OOM bomb)",
+  "root_cause": "from_safetensors() validates each architecture hyperparameter individually via _bounded_int() (n_tap_layers<=8, d_in<=8192, d_lat<=2048, n_blocks<=8, qwen_layers<=64, qwen_kv_heads<=16, qwen_head_dim<=256) and immediately instantiates `model = cls(...)` BEFORE calling `safetensors_load_file()` or verifying that the file actually contains matching weights. The multiplicative product `out_dim = qwen_layers * 2 * qwen_kv_heads * qwen_head_dim` (524,288) times `d_lat` (2,048) allocates a 1.07B-parameter (4.29 GB) float32 `kv_head` Linear layer plus ~2.68 GB of `layer_projs` and `PerceiverBlock` weights (~6.98 GB total) from a 344-byte valid `.safetensors` file.",
+  "calculated_allocation": {
+    "out_dim": 524288,
+    "kv_head_fp32_gb": 4.0,
+    "layer_projs_fp32_gb": 0.5,
+    "blocks_fp32_gb": 2.0,
+    "total_fp32_gb": 6.5,
+    "amplification_ratio": 25573203
+  },
+  "reproduction_command": "python3 -c \"import resource, sys; sys.path.insert(0, 'examples/neuralese-swarm'); from models import UniversalNeuraleseTranslator; UniversalNeuraleseTranslator.from_safetensors('oom_bomb.safetensors')\"",
+  "recommended_fix": [
+    "1. Enforce a strict total parameter ceiling (e.g., MAX_TRANSLATOR_PARAMS = 100_000_000) before calling `cls(...)`.",
+    "2. Inspect `f.keys()` and tensor shapes via `safe_open(...).get_slice(k).get_shape()` BEFORE instantiating `cls(...)`, rejecting mismatched or missing state_dict tensors before any memory allocation occurs.",
+    "3. Optionally construct `cls(...)` on `device='meta'` first, validate all shapes/dtypes against the `.safetensors` header, and only then materialize weights with `assign=True`."
+  ]
+}
